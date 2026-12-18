@@ -9,7 +9,7 @@ from typing import Optional, Sequence, Tuple
 import numpy as np
 
 from .actuators import control_table as ct
-from .config import DEFAULT_CONFIG_PATH, HandConfig
+from .config import HandConfig
 from .hand import MidasHand, _profile_acceleration_rad_s2_to_raw
 
 
@@ -348,7 +348,12 @@ def _home_entries(
             continue
         print(f"Homing motor {motor_id} ({joint_name})...")
         motor_idx = hand.motor_ids.index(motor_id)
-        offsets[motor_idx] = home_motor(hand, motor_id, direction, cad_offset, **kwargs)
+        # The table is expressed in the original hand's joint convention.
+        # Convert both search velocity and stop-to-zero distance to raw units.
+        sign = int(hand.config.joint_signs[motor_idx]) if hand.config.side == "left" else 1
+        offsets[motor_idx] = home_motor(
+            hand, motor_id, sign * direction, sign * cad_offset, **kwargs
+        )
         homed_motor_indices.append(motor_idx)
 
     return offsets, homed_motor_indices
@@ -380,7 +385,7 @@ def _finish_homing(
 
     if save:
         new_config.save_merged_offsets(homed_motor_indices)
-        print(f"Config saved -> {DEFAULT_CONFIG_PATH}")
+        print(f"Config saved -> {new_config.config_path}")
 
     time.sleep(2.0)
 

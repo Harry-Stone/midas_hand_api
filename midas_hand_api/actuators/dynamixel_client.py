@@ -453,8 +453,8 @@ class DynamixelClient:
             motor_ids, raw_positions, ct.ADDR_GOAL_POSITION, ct.LEN_GOAL_POSITION
         )
 
-    def read_pos(self) -> np.ndarray:
-        return self._pos_reader.read_signed(4) * self.pos_scale
+    def read_pos(self, *, strict: bool = False) -> np.ndarray:
+        return self._pos_reader.read_signed(4, strict=strict) * self.pos_scale
 
     def read_vel(self) -> np.ndarray:
         return self._vel_reader.read_signed(4) * self.vel_scale
@@ -519,7 +519,7 @@ class DynamixelReader:
             if not self.operation.addParam(int(motor_id)):
                 raise OSError(f"Could not add motor ID {motor_id} to sync reader")
 
-    def read_block(self, retries: int = 1) -> np.ndarray:
+    def read_block(self, retries: int = 1, *, strict: bool = False) -> np.ndarray:
         self.client.check_connected()
         success = False
         while retries >= 0 and not success:
@@ -531,10 +531,14 @@ class DynamixelReader:
             retries -= 1
 
         if not success:
+            if strict:
+                raise OSError("No fresh Dynamixel read available")
             return self._data.copy()
 
         for index, motor_id in enumerate(self.motor_ids):
             if not self.operation.isAvailable(int(motor_id), self.address, self.size):
+                if strict:
+                    raise OSError(f"Missing fresh data for motor {motor_id}")
                 logging.error("Sync read data unavailable for motor ID %s", motor_id)
                 continue
             self._data[index] = int(
@@ -542,8 +546,8 @@ class DynamixelReader:
             )
         return self._data.copy()
 
-    def read_signed(self, size: int, retries: int = 1) -> np.ndarray:
-        data = self.read_block(retries)
+    def read_signed(self, size: int, retries: int = 1, *, strict: bool = False) -> np.ndarray:
+        data = self.read_block(retries, strict=strict)
         return np.asarray([unsigned_to_signed(int(value), size) for value in data])
 
     def read_fields(
