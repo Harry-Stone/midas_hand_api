@@ -18,20 +18,12 @@ import argparse
 import numpy as np
 
 from midas_hand_api import (
-    DEFAULT_CONFIG_PATH,
+    validate_ports,
     HandConfig,
     MidasHand,
     PaxiniConfig,
     PaxiniHandSensor,
 )
-
-
-def load_config(hand_port: str | None) -> HandConfig:
-    cfg = HandConfig.load(DEFAULT_CONFIG_PATH) if DEFAULT_CONFIG_PATH.exists() else HandConfig()
-    if hand_port:
-        from dataclasses import replace
-        cfg = replace(cfg, port=hand_port)
-    return cfg
 
 
 def main() -> None:
@@ -40,13 +32,17 @@ def main() -> None:
     )
     parser.add_argument("--hand-port", default=None, help="Dynamixel hand port (auto-detected if omitted)")
     parser.add_argument("--paxini-port", default=None, help="Paxini board serial port (auto-detected if omitted)")
+    parser.add_argument("--side", choices=("right", "left"), default="right")
     args = parser.parse_args()
 
+    if args.side == "left":
+        validate_ports(motor=args.hand_port, tactile=args.paxini_port)
     tactile = PaxiniHandSensor(PaxiniConfig(port=args.paxini_port))
 
     hand: MidasHand | None = None
     try:
-        hand = MidasHand(load_config(args.hand_port), tactile_sensor=tactile)
+        config = HandConfig.for_motion(side=args.side, port=args.hand_port)
+        hand = MidasHand(config, tactile_sensor=tactile)
         print(f"Hand connected on {hand.port}")
         print(f"Paxini connected on {tactile.port}")
 

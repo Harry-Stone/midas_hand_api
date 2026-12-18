@@ -21,6 +21,23 @@ DEFAULT_DYNAMIXEL_BAUDRATE = 4_000_000
 # is never inside the git working tree.
 DEFAULT_CONFIG_PATH: pathlib.Path = pathlib.Path.home() / ".midas_hand" / "config.yaml"
 
+
+def default_config_path(side: str = "right") -> pathlib.Path:
+    """Keep legacy right-hand calibration separate from the mirrored hand."""
+    if side.lower() == "right":
+        return DEFAULT_CONFIG_PATH
+    if side.lower() == "left":
+        return DEFAULT_CONFIG_PATH.with_name("config_left.yaml")
+    raise ValueError(f"Expected left or right, got {side!r}")
+
+
+def _check_side(data, side):
+    # Untagged calibrations predate support for the left hand.
+    saved = str(data.get("side", "right")).lower()
+    if saved != side:
+        raise ValueError(f"Cannot use {saved} calibration for the {side} hand")
+
+
 # Indices into the 16-DOF joint-space array where passive DIP joints sit.
 # Layout: thumb(0-3), index(4,DIP@5,6,7), middle(8,DIP@9,10,11), ring(12,DIP@13,14,15).
 DEFAULT_PASSIVE_JOINT_INDICES: Tuple[int, ...] = (5, 9, 13)
@@ -159,9 +176,7 @@ class HandConfig:
     home_offsets: Sequence[float] = field(
         default_factory=lambda: _repeat(0.0, len(DEFAULT_MOTOR_IDS))
     )
-    joint_signs: Sequence[float] = field(
-        default_factory=lambda: _repeat(1.0, len(DEFAULT_MOTOR_IDS))
-    )
+    joint_signs: Optional[Sequence[float]] = None
     joint_lower_limits: Sequence[float] = field(
         default_factory=lambda: _repeat(-pi, len(DEFAULT_MOTOR_IDS))
     )
@@ -169,7 +184,24 @@ class HandConfig:
         default_factory=lambda: _repeat(pi, len(DEFAULT_MOTOR_IDS))
     )
 
+    side: str = "right"
+    calibration_path: Optional[pathlib.Path] = None
+
+    @property
+    def config_path(self) -> pathlib.Path:
+        return self.calibration_path or default_config_path(self.side)
+
     def __post_init__(self) -> None:
+        side = self.side.lower()
+        default_config_path(side)
+        object.__setattr__(self, "side", side)
+        if self.calibration_path is not None:
+            object.__setattr__(self, "calibration_path", pathlib.Path(self.calibration_path).expanduser())
+        if self.joint_signs is None:
+            # The mirrored mounting frames preserve the shaft direction as
+            # a polar vector. Rotation is axial, so encoder sense reverses.
+            sign = -1.0 if side == "left" else 1.0
+            object.__setattr__(self, "joint_signs", _repeat(sign, len(self.motor_ids)))
         motor_ids = tuple(int(motor_id) for motor_id in self.motor_ids)
         object.__setattr__(self, "motor_ids", motor_ids)
         if (
@@ -251,6 +283,12 @@ class HandConfig:
                 raise ValueError(
                     f"{name} must have {n} values (one per motor), got {len(values)}"
                 )
+        if not np.isin(self.joint_signs_array, (-1, 1)).all():
+            raise ValueError("joint_signs must be +1 or -1 for each motor")
+        if not all(np.isfinite(getattr(self, key)).all() for key in _MOTOR_VALUE_FIELDS):
+            raise ValueError("Calibration must be finite")
+        if np.any(self.joint_lower_limits_array > self.joint_upper_limits_array):
+            raise ValueError("Invalid joint limits")
         if len(self.passive_joint_indices) != len(self.pip_motor_indices):
             raise ValueError(
                 "passive_joint_indices and pip_motor_indices must have the same length"
@@ -327,16 +365,26 @@ class HandConfig:
             **{name: select(getattr(self, name)) for name in _MOTOR_VALUE_FIELDS},
         )
 
-    def save(self, path: Union[str, pathlib.Path] = DEFAULT_CONFIG_PATH) -> None:
-        """Save hand calibration to YAML (default: ``~/.midas_hand/config.yaml``).
+    def checked_output_path(self, path) -> pathlib.Path:
+        path = pathlib.Path(path).expanduser() if path is not None else self.config_path
+        other = "left" if self.side == "right" else "right"
+        if path.resolve() == default_config_path(other).resolve():
+            raise ValueError(f"Reserved {other} calibration path: {path}")
+        if path.exists():
+            _check_side(yaml.safe_load(path.read_text()) or {}, self.side)
+        return path
+
+    def save(self, path: Optional[Union[str, pathlib.Path]] = None) -> None:
+        """Save calibration to the selected hand’s YAML file.
 
         The YAML intentionally stores only hand-specific calibration values.
         Controller gains, current limits, model constants, and baudrate live in
         code defaults and can be overridden explicitly at runtime.
         """
-        path = pathlib.Path(path)
+        path = self.checked_output_path(path)
         path.parent.mkdir(parents=True, exist_ok=True)
         data = {
+            "side": self.side,
             "motor_ids": list(self.motor_ids),
             "home_offsets": _motor_value_map(self.motor_ids, self.home_offsets),
             "joint_signs": _motor_value_map(self.motor_ids, self.joint_signs),
@@ -353,7 +401,7 @@ class HandConfig:
     def save_merged_offsets(
         self,
         motor_indices: Sequence[int],
-        path: Union[str, pathlib.Path] = DEFAULT_CONFIG_PATH,
+        path: Optional[Union[str, pathlib.Path]] = None,
     ) -> None:
         """Merge selected home offsets into the saved calibration YAML.
 
@@ -362,7 +410,7 @@ class HandConfig:
         the successfully homed motor IDs, and drops stale runtime tuning fields.
         """
 
-        path = pathlib.Path(path)
+        path = self.checked_output_path(path)
         if path.exists():
             with open(path) as f:
                 data = yaml.safe_load(f) or {}
@@ -375,7 +423,9 @@ class HandConfig:
             if int(motor_id) not in existing_ids:
                 existing_ids.append(int(motor_id))
 
-        merged_data = {"motor_ids": existing_ids}
+        if set(existing_ids) == set(DEFAULT_MOTOR_IDS):
+            existing_ids = list(DEFAULT_MOTOR_IDS)
+        merged_data = {"side": self.side, "motor_ids": existing_ids}
 
         for key in _MOTOR_VALUE_FIELDS:
             values = getattr(self, key)
@@ -405,18 +455,63 @@ class HandConfig:
             yaml.dump(merged_data, f, default_flow_style=False, sort_keys=False)
 
     @classmethod
-    def load(cls, path: Union[str, pathlib.Path] = DEFAULT_CONFIG_PATH) -> "HandConfig":
+    def for_motion(
+        cls, *, side: str = "right", port: Optional[str] = None,
+        path: Optional[Union[str, pathlib.Path]] = None, paired: bool = False,
+    ) -> "HandConfig":
+        """Preserve single-right defaults and require calibration for left or paired motion."""
+        side = side.lower()
+        default_path = default_config_path(side)
+        strict = paired or side == "left"
+        if strict and (not port or not port.strip()):
+            raise ValueError(f"An explicit port is required for {side}")
+        if strict or path is not None or default_path.exists():
+            config = cls.load(path, side=side, require_calibrated=strict)
+            return replace(config, port=port)
+        return cls.xm335_t323(port=port)
+
+    def for_homing(self, *, use_saved_ids: bool = False) -> "HandConfig":
+        """Use saved signs and limits even when only some motors were homed."""
+        path = self.checked_output_path(None)
+        if not path.exists():
+            return self
+        data = yaml.safe_load(path.read_text()) or {}
+        saved_ids = data.get("motor_ids", DEFAULT_MOTOR_IDS)
+        base = self.subset(saved_ids) if use_saved_ids else self
+        updates = {}
+        for key in _MOTOR_VALUE_FIELDS:
+            values = data.get(key, {})
+            if isinstance(values, list):
+                if len(values) != len(saved_ids):
+                    raise ValueError(f"Invalid {key} length")
+                values = dict(zip(saved_ids, values))
+            merged = _motor_value_map(base.motor_ids, getattr(base, key))
+            merged.update({int(k): float(v) for k, v in values.items()})
+            updates[key] = merged
+        config = replace(base, **updates)
+        config.validate()
+        return config
+
+    @classmethod
+    def load(
+        cls, path: Optional[Union[str, pathlib.Path]] = None, *, side: str = "right",
+        require_calibrated: bool = False,
+    ) -> "HandConfig":
         """Load calibration from YAML over the code defaults.
 
         Runtime fields that may exist in older YAML files, such as gains,
         current limits, port, baudrate, and model constants, are ignored.
         """
+        side = side.lower()
+        default_path = default_config_path(side)
+        path = pathlib.Path(path).expanduser() if path is not None else default_path
         with open(path) as f:
             data = yaml.safe_load(f) or {}
+        _check_side(data, side)
         motor_ids = tuple(
             int(motor_id) for motor_id in data.get("motor_ids", DEFAULT_MOTOR_IDS)
         )
-        config = cls(motor_ids=motor_ids)
+        config = cls(motor_ids=motor_ids, side=side, calibration_path=path)
         updates = {}
         for key in _MOTOR_VALUE_FIELDS:
             if key in data:
@@ -429,4 +524,8 @@ class HandConfig:
                     updates[key] = tuple(float(value) for value in val)
         if updates:
             config = replace(config, **updates)
+        if require_calibrated:
+            config.validate()
+            if config.motor_ids != DEFAULT_MOTOR_IDS or not np.any(config.home_offsets_array):
+                raise ValueError(f"Home all 13 {side} motors in ID order before teleoperation")
         return config

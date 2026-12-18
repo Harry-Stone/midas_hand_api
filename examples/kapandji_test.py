@@ -1,10 +1,11 @@
 """Kapandji example: move each finger pose, then sweep thumb waypoints."""
 
+import argparse
 import time
 
 import numpy as np
 
-from midas_hand_api import DEFAULT_CONFIG_PATH, HandConfig, MidasHand
+from midas_hand_api import HandConfig, MidasHand
 
 
 THUMB_IDS = (0, 1, 2, 3)
@@ -39,12 +40,6 @@ THUMB_TARGETS_RAD = {
         ]
     ),
 }
-
-
-def load_config() -> HandConfig:
-    if DEFAULT_CONFIG_PATH.exists():
-        return HandConfig.load(DEFAULT_CONFIG_PATH)
-    return HandConfig()
 
 
 def set_motor_targets(
@@ -107,7 +102,11 @@ def run_finger_sequence(
 
 
 def main() -> None:
-    hand = MidasHand(load_config())
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--hand-port")
+    parser.add_argument("--side", choices=("right", "left"), default="right")
+    args = parser.parse_args()
+    hand = MidasHand(HandConfig.for_motion(side=args.side, port=args.hand_port))
     try:
         print(f"Connected on {hand.port}")
         hand.configure(enable_torque=False)

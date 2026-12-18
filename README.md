@@ -16,9 +16,19 @@ midas_hand_api/
 
 ```bash
 python3 -m venv .venv
+.venv/bin/python -m pip install --config-settings editable_mode=compat -e .
 source .venv/bin/activate
-pip install .          # or pip install -e . for a dev/editable install
 ```
+
+For a ROS 2 Jazzy workspace, run these commands from the workspace root
+after creating the venv there and building the workspace.
+
+```bash
+source /opt/ros/jazzy/setup.bash
+source install/setup.bash
+export PYTHONPATH="$PWD/.venv/lib/python3.12/site-packages:$PYTHONPATH"
+```
+
 
 Give your user serial-port access:
 
@@ -48,6 +58,60 @@ The script lets you select the Dynamixel adapter, writes a udev rule matching
 that adapter's USB serial number, reloads udev, and tells you if the adapter
 needs to be unplugged and replugged.
 
+## Left and right hands
+
+Right is the default. Existing untagged calibration belongs to the right
+hand at `~/.midas_hand/config.yaml`. Left uses `~/.midas_hand/config_left.yaml`.
+New files include `side`. Never copy offsets between units. Use `--config`
+for another file, including when homing. Each hand keeps motor IDs 0–12
+on its own adapter. Identify and label each bus with one hand connected
+at a time. Use stable `/dev/serial/by-id/` paths or distinct `by-path`
+paths for adapters without unique serial numbers. Identical motor IDs
+cannot identify a swapped cable.
+
+Inspect each side **without enabling torque** before homing. Substitute
+your actual adapter names.
+
+```bash
+midas-hand --side right --port /dev/serial/by-id/RIGHT --raw
+midas-hand --side left --port /dev/serial/by-id/LEFT --raw
+```
+
+**Verify the left encoder directions on the bench before powered motion.**
+The reflected CAD mounting predicts a reversed encoder direction for all
+13 motors. `joint_signs` defaults to −1 on the left and +1 on the right.
+Compare each small, unpowered movement with the corresponding right joint.
+If they differ from the prediction, set the measured signs by motor ID in
+the left YAML before homing. A new file can start with `side: left` and
+a `joint_signs` map. Group homing uses the left signs for both hard-stop
+direction and the distance back to zero. Low-level `home_motor` takes raw
+encoder arguments. Rehome after changing any sign or mounting.
+
+After those checks, home one unit at a time with the other disconnected.
+For example, use `midas-hand --side left --port /dev/serial/by-id/LEFT --home`.
+The motion examples accept `--side left --hand-port ...`. The smoke test
+uses `--port`, and tactile recalibration also needs `--paxini-port` for left.
+Verify the motion limits at low current before running any full-range demo.
+
+### Read both hands in one process
+
+```python
+from midas_hand_api import HandConfig, open_hands
+
+left = HandConfig.for_motion(side="left", port="/dev/serial/by-id/LEFT", paired=True)
+right = HandConfig.for_motion(side="right", port="/dev/serial/by-id/RIGHT", paired=True)
+with open_hands(left=left, right=right) as hands:
+    for side, hand in hands.items():
+        print(side, hand.read_pos(strict=True))
+```
+
+`open_hands` connects without enabling torque and closes both on exit.
+Supply optional `left_tactile` and `right_tactile` sensor objects with
+distinct explicit ports. Paxini channels retain their physical sensor-local
+axes. Use `hands["left"].read_tactile()` and the corresponding right handle
+to keep data separate. For simultaneous camera-driven motion see
+[MIDAS Hand Teleop](https://github.com/Harry-Stone/midas_hand_teleop/tree/add-bimanual).
+
 ## Smoke Test
 
 ```bash
@@ -61,7 +125,7 @@ test a subset, pass `--motors`, for example `--motors 0,1,2,3`. Do not leave
 Dynamixel Wizard open while running the API because it keeps the serial port
 busy.
 
-## First-Time Homing
+## First-Time Homing (right hand by default)
 
 After assembling the hand and confirming communication with the smoke test, run
 homing before commanding normal poses. Homing drives each calibrated joint toward
@@ -237,7 +301,7 @@ combines live streaming, CSV recording, and CSV replay in one local app.
 Install the optional Qt dependencies:
 
 ```bash
-pip install ".[qt]"    # or pip install -e ".[qt]" for a dev/editable install
+.venv/bin/python -m pip install --config-settings editable_mode=compat -e ".[qt]"
 ```
 
 Run the tactile app from the `midas_hand_api` directory:
