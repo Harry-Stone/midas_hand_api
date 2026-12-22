@@ -8,11 +8,12 @@ import argparse
 import dataclasses
 import logging
 import time
+from pathlib import Path
 
 from . import HandConfig, MidasHand
 from .actuators import control_table as ct, discover_ports
 from .config import (
-    DEFAULT_CONFIG_PATH,
+    default_config_path,
     DEFAULT_DYNAMIXEL_BAUDRATE,
     DEFAULT_MOTOR_IDS,
 )
@@ -75,6 +76,7 @@ def _disable_unselected_motors(config: HandConfig, selected_ids: set[int]) -> No
     scan_config = HandConfig(
         motor_ids=DEFAULT_MOTOR_IDS,
         port=config.port,
+        side=config.side,
         baudrate=config.baudrate,
     )
     logging.disable(logging.ERROR)
@@ -92,6 +94,7 @@ def _disable_unselected_motors(config: HandConfig, selected_ids: set[int]) -> No
     disable_config = HandConfig(
         motor_ids=tuple(ids_to_disable),
         port=config.port,
+        side=config.side,
         baudrate=config.baudrate,
     )
     with MidasHand(disable_config) as disable_hand:
@@ -104,6 +107,7 @@ def _has_nonzero_home_offsets(config: HandConfig) -> bool:
 
 def main() -> None:
     parser = argparse.ArgumentParser(prog="midas-hand")
+    parser.add_argument("--side", choices=("left", "right"), type=str.lower, default="right")
     parser.add_argument("--port", default=None, help="Serial port, e.g. /dev/ttyUSB0")
     parser.add_argument("--baudrate", type=int, default=None)
     parser.add_argument(
@@ -158,6 +162,12 @@ def main() -> None:
         help="Print per-ID scan errors",
     )
     args = parser.parse_args()
+    config_path = default_config_path(args.side)
+    if args.side == "left" and not args.scan:
+        if args.recalibrate and not args.paxini_port:
+            parser.error("Left tactile recalibration requires --paxini-port")
+        if not args.recalibrate and not args.port:
+            parser.error("Select the left bus explicitly with --port")
     default_baudrate = (
         args.baudrate if args.baudrate is not None else DEFAULT_DYNAMIXEL_BAUDRATE
     )
@@ -213,48 +223,33 @@ def main() -> None:
     config_source = None
 
     if args.config:
-        config = HandConfig.load(args.config)
-        config_source = args.config
+        config_path = Path(args.config).expanduser()
+    config = HandConfig(
+        motor_ids=requested_motor_ids, port=args.port, baudrate=default_baudrate,
+        side=args.side, calibration_path=config_path,
+    )
+    if homing_requested or (args.raw and args.side == "left"):
+        config = config.for_homing(use_saved_ids=bool(args.config and not args.motors))
+        if config_path.exists():
+            config_source = str(config_path)
+    elif args.config or config_path.exists():
+        config = HandConfig.load(config_path, side=args.side)
+        config_source = str(config_path)
         if args.motors:
             config = config.subset(requested_motor_ids)
-        config_updates = {}
-        if args.port:
-            config_updates["port"] = args.port
-        if args.baudrate is not None:
-            config_updates["baudrate"] = args.baudrate
-        if config_updates:
-            config = dataclasses.replace(config, **config_updates)
-    elif homing_requested:
-        config = HandConfig(
-            motor_ids=requested_motor_ids, port=args.port, baudrate=default_baudrate
-        )
-    elif DEFAULT_CONFIG_PATH.exists():
-        config = HandConfig.load(DEFAULT_CONFIG_PATH)
-        config_source = str(DEFAULT_CONFIG_PATH)
-        if args.motors:
-            config = config.subset(requested_motor_ids)
-        # The saved config owns calibration, not the live USB enumeration. Unless
-        # the user explicitly pins --port, re-probe and pick the responding bus.
-        config_updates = {"port": args.port}
-        if args.baudrate is not None:
-            config_updates["baudrate"] = args.baudrate
-        config = dataclasses.replace(config, **config_updates)
-    else:
-        config = HandConfig(
-            motor_ids=requested_motor_ids, port=args.port, baudrate=default_baudrate
-        )
+        config = dataclasses.replace(config, port=args.port, baudrate=default_baudrate)
 
     if config_source:
         suffix = " (raw reads bypass home_offsets)" if args.raw else ""
         print(f"Loaded config: {config_source}{suffix}")
     elif not homing_requested:
         print(
-            f"No saved config at {DEFAULT_CONFIG_PATH}; "
+            f"No saved config at {config_path}; "
             "using default zero home_offsets."
         )
 
     if not args.raw and not homing_requested and not _has_nonzero_home_offsets(config):
-        print("home_offsets are all zero; calibrated positions will match --raw.")
+        print("home_offsets are all zero. Only joint signs are applied.")
 
     # Discovery: ping all configured motors, suppress SDK packet-level noise
     try:

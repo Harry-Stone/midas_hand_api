@@ -13,13 +13,14 @@ from midas_hand_api import (
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--port", default=None)
+    parser.add_argument("--side", choices=("right", "left"), default="right")
     parser.add_argument("--baudrate", type=int, default=DEFAULT_DYNAMIXEL_BAUDRATE)
     parser.add_argument("--motors", default="0,1,2,3,4,5,6,7,8,9,10,11,12")
     args = parser.parse_args()
 
     print(f"Candidate ports: {discover_ports()}")
     motor_ids = tuple(int(item) for item in args.motors.split(",") if item)
-    config = HandConfig(motor_ids=motor_ids, port=args.port, baudrate=args.baudrate)
+    config = HandConfig(side=args.side, motor_ids=motor_ids, port=args.port, baudrate=args.baudrate)
 
     with MidasHand(config) as hand:
         print(f"Connected on: {hand.port}")

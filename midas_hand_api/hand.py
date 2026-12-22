@@ -46,6 +46,8 @@ class MidasHand:
         without a separate ``sensor.connect()`` call.
         """
 
+        if self.config.side == "left" and not self.port:
+            raise ValueError("Select the left Dynamixel port explicitly")
         ports = [self.port] if self.port else discover_ports()
         if not ports:
             ports = ["/dev/ttyUSB0"]
@@ -287,9 +289,11 @@ class MidasHand:
         )
         self.set_positions(positions, clip=True)
 
-    def read_pos(self) -> np.ndarray:
+    def read_pos(self, *, strict: bool = False) -> np.ndarray:
         """Return calibrated motor positions in radians for active actuators."""
 
+        if strict:
+            return self._raw_to_motor_pos(self._client().read_pos(strict=True))
         return self._read_motor_pos()
 
     def read_vel(self) -> np.ndarray:
@@ -561,10 +565,12 @@ class MidasHand:
         )
 
     def close(self, disable_torque: bool = True) -> None:
-        if self.dxl_client:
-            self.dxl_client.disconnect(disable_torque=disable_torque)
-        if self.tactile_sensor:
-            self.tactile_sensor.close()
+        try:
+            if self.dxl_client:
+                self.dxl_client.disconnect(disable_torque=disable_torque)
+        finally:
+            if self.tactile_sensor:
+                self.tactile_sensor.close()
 
     def shutdown(
         self,

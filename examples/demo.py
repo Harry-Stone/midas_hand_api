@@ -16,15 +16,7 @@ import numpy as np
 
 import finger_touch
 import kapandji_test as kapandji
-from midas_hand_api import DEFAULT_CONFIG_PATH, HandConfig, MidasHand
-
-
-def load_config(hand_port: str | None) -> HandConfig:
-    cfg = HandConfig.load(DEFAULT_CONFIG_PATH) if DEFAULT_CONFIG_PATH.exists() else HandConfig()
-    if hand_port:
-        from dataclasses import replace
-        cfg = replace(cfg, port=hand_port)
-    return cfg
+from midas_hand_api import HandConfig, MidasHand
 
 
 def run_kapandji(hand: MidasHand) -> None:
@@ -52,11 +44,12 @@ def run_kapandji(hand: MidasHand) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--hand-port", default=None, help="Dynamixel hand port (auto-detected if omitted)")
+    parser.add_argument("--side", choices=("right", "left"), default="right")
     args = parser.parse_args()
 
     hand: MidasHand | None = None
     try:
-        hand = MidasHand(load_config(args.hand_port))
+        hand = MidasHand(HandConfig.for_motion(side=args.side, port=args.hand_port))
         print(f"Hand connected on {hand.port}")
 
         hand.configure(enable_torque=False)
