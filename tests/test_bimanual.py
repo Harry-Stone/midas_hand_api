@@ -33,7 +33,10 @@ def test_legacy_is_right_and_partial_homing_stays_left(tmp_path, monkeypatch):
     assert legacy.read_bytes() == before
 
 
-@pytest.mark.parametrize("side,sign", [("left", -1), ("right", 1)])
+@pytest.mark.parametrize("side,sign", [
+    ("left", np.array([1,1,-1,-1,1,1,-1,1,1,-1,1,1,-1])),
+    ("right", np.ones(13)),
+])
 def test_command_feedback_and_homing(monkeypatch, side, sign):
     cfg = HandConfig(side=side, home_offsets=np.linspace(0.1, 1, 13))
     h = MidasHand(cfg, autoconnect=False)
@@ -51,7 +54,7 @@ def test_command_feedback_and_homing(monkeypatch, side, sign):
     entries = homing.THUMB_HOMING_TABLE + homing.FINGER_HOMING_TABLE
     homing._home_entries(h, entries, "test", [0.0] * 13, check_connected=False)
     assert [c.args[1:] for c in home.call_args_list] == [
-        (i, sign * direction, sign * distance) for i, _, distance, direction in entries
+        (i, sign[i] * direction, sign[i] * distance) for i, _, distance, direction in entries
     ]
 
 
@@ -136,3 +139,16 @@ def test_motion_profiles(tmp_path, monkeypatch):
         HandConfig.for_motion(side="left", port="left-port")
     replace(left, home_offsets=(0.5,) * 13).save()
     assert HandConfig.for_motion(side="left", port="left-port").port == "left-port"
+
+def test_left_mount_rejects_old_calibration_and_respects_id_order(tmp_path):
+    path = tmp_path / "legacy-left.yaml"
+    path.write_text("side: left\njoint_signs: [-1, -1]\n")
+    cfg = HandConfig(side="left", motor_ids=(6, 0, 11, 12), calibration_path=path)
+    assert cfg.joint_signs == (-1, 1, 1, -1)
+    subset = cfg.subset([0, 6])
+    assert subset.motor_ids == (6, 0) and subset.joint_signs == (-1, 1)
+    for action in (lambda: HandConfig.load(path, side="left"), cfg.for_homing,
+                   lambda: cfg.save_merged_offsets([0])):
+        with pytest.raises(ValueError, match="mount"):
+            action()
+    assert default_config_path("left").name == "config_left_horns_out.yaml"

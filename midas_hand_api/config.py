@@ -14,6 +14,10 @@ from .actuators import control_table as ct
 
 
 DEFAULT_MOTOR_IDS = tuple(range(0, 13))
+LEFT_MOUNT = "horns_out_fixed_base_v1"
+# Relative to the original logical coordinates, indexed by physical bus ID.
+# The thumb base and three abduction drives keep their mirrored shaft frames.
+LEFT_SIGNS = (1, 1, -1, -1, 1, 1, -1, 1, 1, -1, 1, 1, -1)
 DEFAULT_DYNAMIXEL_BAUDRATE = 4_000_000
 
 # Default path for persisting hand calibration across sessions.
@@ -27,13 +31,15 @@ def default_config_path(side: str = "right") -> pathlib.Path:
     if side.lower() == "right":
         return DEFAULT_CONFIG_PATH
     if side.lower() == "left":
-        return DEFAULT_CONFIG_PATH.with_name("config_left.yaml")
+        return DEFAULT_CONFIG_PATH.with_name("config_left_horns_out.yaml")
     raise ValueError(f"Expected left or right, got {side!r}")
 
 
 def _check_side(data, side):
     # Untagged calibrations predate support for the left hand.
     saved = str(data.get("side", "right")).lower()
+    if saved == side == "left" and data.get("mount") != LEFT_MOUNT:
+        raise ValueError(f"Left calibration requires mount {LEFT_MOUNT}. Verify signs and rehome.")
     if saved != side:
         raise ValueError(f"Cannot use {saved} calibration for the {side} hand")
 
@@ -197,13 +203,13 @@ class HandConfig:
         object.__setattr__(self, "side", side)
         if self.calibration_path is not None:
             object.__setattr__(self, "calibration_path", pathlib.Path(self.calibration_path).expanduser())
-        if self.joint_signs is None:
-            # The mirrored mounting frames preserve the shaft direction as
-            # a polar vector. Rotation is axial, so encoder sense reverses.
-            sign = -1.0 if side == "left" else 1.0
-            object.__setattr__(self, "joint_signs", _repeat(sign, len(self.motor_ids)))
         motor_ids = tuple(int(motor_id) for motor_id in self.motor_ids)
         object.__setattr__(self, "motor_ids", motor_ids)
+        if self.joint_signs is None:
+            if side == "left" and not set(motor_ids).issubset(DEFAULT_MOTOR_IDS):
+                raise ValueError("Nonstandard left motor IDs require explicit joint_signs")
+            signs = tuple(LEFT_SIGNS[i] if side == "left" else 1 for i in motor_ids)
+            object.__setattr__(self, "joint_signs", signs)
         if (
             tuple(self.passive_joint_indices) == DEFAULT_PASSIVE_JOINT_INDICES
             and tuple(self.pip_motor_indices) == DEFAULT_PIP_MOTOR_INDICES
@@ -395,6 +401,8 @@ class HandConfig:
                 self.motor_ids, self.joint_upper_limits
             ),
         }
+        if self.side == "left":
+            data["mount"] = LEFT_MOUNT
         with open(path, "w") as f:
             yaml.dump(data, f, default_flow_style=False, sort_keys=False)
 
@@ -426,6 +434,8 @@ class HandConfig:
         if set(existing_ids) == set(DEFAULT_MOTOR_IDS):
             existing_ids = list(DEFAULT_MOTOR_IDS)
         merged_data = {"side": self.side, "motor_ids": existing_ids}
+        if self.side == "left":
+            merged_data["mount"] = LEFT_MOUNT
 
         for key in _MOTOR_VALUE_FIELDS:
             values = getattr(self, key)

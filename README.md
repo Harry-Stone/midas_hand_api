@@ -61,7 +61,7 @@ needs to be unplugged and replugged.
 ## Left and right hands
 
 Right is the default. Existing untagged calibration belongs to the right
-hand at `~/.midas_hand/config.yaml`. Left uses `~/.midas_hand/config_left.yaml`.
+hand at `~/.midas_hand/config.yaml`. Left uses `~/.midas_hand/config_left_horns_out.yaml`.
 New files include `side`. Never copy offsets between units. Use `--config`
 for another file, including when homing. Each hand keeps motor IDs 0–12
 on its own adapter. Identify and label each bus with one hand connected
@@ -78,14 +78,25 @@ midas-hand --side left --port /dev/serial/by-id/LEFT --raw
 ```
 
 **Verify the left encoder directions on the bench before powered motion.**
-The reflected CAD mounting predicts a reversed encoder direction for all
-13 motors. `joint_signs` defaults to −1 on the left and +1 on the right.
-Compare each small, unpowered movement with the corresponding right joint.
-If they differ from the prediction, set the measured signs by motor ID in
-the left YAML before homing. A new file can start with `side: left` and
-a `joint_signs` map. Group homing uses the left signs for both hard-stop
-direction and the distance back to zero. Low-level `home_motor` takes raw
-encoder arguments. Rehome after changing any sign or mounting.
+The fixed-base horns-out left hand uses +1 for IDs 0, 1, 4, 5, 7, 8, 10
+and 11. IDs 2, 3, 6, 9 and 12 use −1. Right defaults remain +1.
+These predictions convert between logical joint angles and encoder
+coordinates. The solver and simulation use logical angles on both hands.
+
+Set the previous left calibration aside. Keep it for the old mounting.
+Start fresh and verify each axis by hand with power off before homing.
+Left files now require `side: left` and `mount: horns_out_fixed_base_v1`.
+The API writes both fields. To override the predicted directions, add a
+`joint_signs` map by motor ID after checking each encoder. Group homing
+applies the signs to both the stop direction and distance back to zero.
+Low-level `home_motor` takes raw encoder arguments. Rehome after any
+mount or sign change. Joint limits alone cannot prevent contact between
+digits. Test the allowed combinations on the actual build.
+
+The [CAD sweep](https://github.com/Harry-Stone/midas_hand_cad/blob/horns-out-fixed-thumb/README.md#motion-check)
+found palm contact near 2.06 rad of thumb roll and interference in some
+combined poses. Nominal model bounds do not guarantee clearance. Verify
+the usable range with torque off before homing or replaying targets.
 
 After those checks, home one unit at a time with the other disconnected.
 For example, use `midas-hand --side left --port /dev/serial/by-id/LEFT --home`.
